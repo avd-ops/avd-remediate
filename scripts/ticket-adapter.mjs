@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const Core = require(path.join(ROOT, 'site/portal/remediate-core.js'));
+const Redact = require(path.join(ROOT, 'site/assets/engine/redact.js'));
 
 const DEFAULT_JIRA_STATUS_MAP = {
   new: 'Waiting for support',
@@ -14,7 +15,29 @@ const DEFAULT_JIRA_STATUS_MAP = {
 };
 
 /**
- * Create a normalized 5-method ticket adapter for avd-remediate.
+ * Fail-closed outbound scrubbing using remediate-core's public redaction pipeline.
+ */
+function scrubOutboundText(text) {
+  const raw = String(text || '');
+  const masked = Redact.maskSecrets ? Redact.maskSecrets(raw).text : raw;
+  const redacted = Redact.redact ? Redact.redact(masked, { level: 'public' }).text : masked;
+  return redacted.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '<ip>');
+}
+
+/**
+ * Format a C35 avd-fitness-outcome/v1 payload as a redacted internal work note.
+ */
+export function formatC35WorkNote(c35) {
+  return [
+    `[avd-remediate C35 outcome]`,
+    `Plan: ${c35.planId} (${c35.sourceContract}) | Ring: ${c35.ring} | Soak: ${c35.soakStage || 'n/a'}`,
+    `Variable: ${c35.changeVariable}`,
+    `Verdict: ${c35.verdict} | Rollback Triggered: ${Boolean(c35.rollbackTriggered)}`,
+  ].join('\n');
+}
+
+/**
+ * Create a normalized 5+2 method ticket and Change-Gate adapter for avd-remediate.
  * Supports "mock" ($0 offline) and "jira-jsm" (Jira Service Management Cloud Free).
  * "servicenow" is reserved for avd-servicenow.
  */
@@ -107,7 +130,8 @@ function createMockTicketAdapter(options = {}) {
     async addWorkNote(id, body, { internal = true } = {}) {
       const t = tickets.get(id);
       if (!t) throw new Error(`Ticket not found: ${id}`);
-      const note = { id: `note-${t.comments.length + 1}`, internal: Boolean(internal), body };
+      const safeBody = scrubOutboundText(body);
+      const note = { id: `note-${t.comments.length + 1}`, internal: Boolean(internal), body: safeBody };
       t.comments.push(note);
       return structuredClone(note);
     },
@@ -116,6 +140,20 @@ function createMockTicketAdapter(options = {}) {
       if (!t) throw new Error(`Ticket not found: ${id}`);
       t.status = targetState;
       return structuredClone(t);
+    },
+    async isInChangeWindow(id) {
+      const t = tickets.get(id);
+      if (!t) throw new Error(`Ticket not found: ${id}`);
+      return t.inChangeWindow !== undefined ? Boolean(t.inChangeWindow) : true;
+    },
+    async recordOutcome(id, c35Payload) {
+      const t = tickets.get(id);
+      if (!t) throw new Error(`Ticket not found: ${id}`);
+      const noteBody = scrubOutboundText(formatC35WorkNote(c35Payload));
+      const note = { id: `note-${t.comments.length + 1}`, internal: true, body: noteBody, c35: structuredClone(c35Payload) };
+      t.comments.push(note);
+      t.lastOutcome = structuredClone(c35Payload);
+      return structuredClone(note);
     },
   };
 }
@@ -177,8 +215,9 @@ function createJiraJsmTicketAdapter(options = {}) {
       return { id: i.key, title: i.fields?.summary || '', description: text, status: i.fields?.status?.name || 'new' };
     },
     async addWorkNote(id, body, { internal = true } = {}) {
+      const safeBody = scrubOutboundText(body);
       return req('POST', `/rest/api/3/issue/${encodeURIComponent(id)}/comment`, {
-        body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: String(body) }] }] },
+        body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: safeBody }] }] },
         properties: [{ key: 'sd.public.comment', value: { internal: Boolean(internal) } }],
       });
     },
@@ -189,6 +228,15 @@ function createJiraJsmTicketAdapter(options = {}) {
       if (!match) throw new Error(`No Jira transition "${want}" on ${id}`);
       await req('POST', `/rest/api/3/issue/${encodeURIComponent(id)}/transitions`, { transition: { id: match.id } });
       return { id, status: targetState };
+    },
+    async isInChangeWindow(id) {
+      const t = await this.getTicket(id);
+      const status = String(t.status || '').toLowerCase();
+      const approvedName = String(statusMap.awaiting_approval || 'pending').toLowerCase();
+      return status !== approvedName && status !== 'new' && status !== 'waiting for support';
+    },
+    async recordOutcome(id, c35Payload) {
+      return this.addWorkNote(id, formatC35WorkNote(c35Payload), { internal: true });
     },
   };
 }
