@@ -5,6 +5,7 @@ BeforeAll {
     $script:RepoRoot = Split-Path -Parent $PSScriptRoot
     $script:ProbeScript = Join-Path $script:RepoRoot 'scripts/Invoke-AvdDiagnosticProbe.ps1'
     $script:PlanScript = Join-Path $script:RepoRoot 'scripts/Invoke-AvdRemediationPlan.ps1'
+    $script:ConvertScript = Join-Path $script:RepoRoot 'scripts/ConvertFrom-AvdRemediationPlan.ps1'
     $script:TelemetryScript = Join-Path $script:RepoRoot 'scripts/Export-AvdHostTelemetry.ps1'
     $script:ScopePath = Join-Path $script:RepoRoot 'rebuild/scope.json'
     $script:CatalogPath = Join-Path $script:RepoRoot 'playbooks/catalog.json'
@@ -172,6 +173,133 @@ Describe 'Export-AvdHostTelemetry.ps1 dual-contract export (C25 + avd-measured-u
         {
             & $script:TelemetryScript -VaultPath $publicFake -OfflineDemo
         } | Should -Throw "*Refusing to write telemetry into public avd-ops repository*"
+    }
+}
+
+Describe 'ConvertFrom-AvdRemediationPlan.ps1 target adapters' {
+    BeforeAll {
+        $script:AzurePlanPath = Join-Path $TestDrive 'c24-azure.json'
+        $azurePlan = [ordered]@{
+            schema    = 'avd-remediation-plan/v1'
+            estate    = 'est-12345678'
+            plannedOn = '2026-12-21'
+            basis     = [ordered]@{
+                assessment = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+                method     = 1
+            }
+            items     = @(
+                [ordered]@{
+                    order    = 1
+                    check    = 'asm-azure-pool-max-sessions'
+                    plane    = 'azure'
+                    outcome  = 'warn'
+                    pillar   = 'performance'
+                    severity = 'medium'
+                    claims   = @('ref:host-pool#max-sessions')
+                    source   = 'unreviewed'
+                    change   = [ordered]@{
+                        kind = 'lz-parameter'
+                        name = 'maxSessionLimit'
+                        from = 12
+                        to   = 8
+                    }
+                }
+            )
+        }
+        ($azurePlan | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $script:AzurePlanPath -Encoding utf8
+
+        $script:MixedPlanPath = Join-Path $TestDrive 'c24-mixed.json'
+        $mixedPlan = [ordered]@{
+            schema    = 'avd-remediation-plan/v1'
+            estate    = 'est-87654321'
+            plannedOn = '2026-12-21'
+            basis     = [ordered]@{
+                assessment = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+                method     = 1
+            }
+            items     = @(
+                [ordered]@{
+                    order    = 1
+                    check    = 'asm-azure-host-drain-needed'
+                    plane    = 'azure'
+                    outcome  = 'gap'
+                    pillar   = 'operations'
+                    severity = 'high'
+                    claims   = @('ref:hosts#drain')
+                    source   = 'review-fix'
+                    change   = [ordered]@{
+                        kind = 'manual'
+                        code = 'rebuild-hosts'
+                    }
+                },
+                [ordered]@{
+                    order    = 2
+                    check    = 'asm-entra-files-kerberos-ready'
+                    plane    = 'entra'
+                    outcome  = 'warn'
+                    pillar   = 'security'
+                    severity = 'medium'
+                    claims   = @('ref:storage#kerberos')
+                    source   = 'unreviewed'
+                    change   = [ordered]@{
+                        kind = 'manual'
+                        code = 'outside-landing-zone'
+                    }
+                }
+            )
+        }
+        ($mixedPlan | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $script:MixedPlanPath -Encoding utf8
+    }
+
+    It 'defaults to GenericAvd without requiring avd-landing-zone for azure-only items' {
+        $output = (& $script:ConvertScript -Path $script:AzurePlanPath) -join "`n"
+        $output | Should -Match 'adapter: GenericAvd'
+        $output | Should -Match 'az desktopvirtualization hostpool update'
+        $output | Should -Not -Match "Set-Location '../avd-landing-zone'"
+        $stateJson = [regex]::Match($output, '<<<AVDREM-STATE (\{.*\}) AVDREM-STATE>>>').Groups[1].Value
+        $state = $stateJson | ConvertFrom-Json
+        $state.targetAdapter | Should -Be 'GenericAvd'
+        $state.status | Should -Be 'pass'
+    }
+
+    It 'emits optional non-Azure overlay command in GenericAvd mode for mixed plans' {
+        $output = (& $script:ConvertScript -Path $script:MixedPlanPath -TargetAdapter GenericAvd) -join "`n"
+        $output | Should -Match 'Invoke-AvdControlPlanes\.ps1 -Planes entra -DryRun'
+    }
+
+    It 'emits Azure/FederalAVD handoff instructions with -TargetAdapter FederalAvd' {
+        $output = (& $script:ConvertScript -Path $script:AzurePlanPath -TargetAdapter FederalAvd -ParameterFile 'params/prod.bicepparam') -join "`n"
+        $output | Should -Match 'Azure/FederalAVD'
+        $output | Should -Match 'az deployment sub what-if'
+        $output | Should -Match 'maxSessionLimit = 8'
+        $state = ([regex]::Match($output, '<<<AVDREM-STATE (\{.*\}) AVDREM-STATE>>>').Groups[1].Value) | ConvertFrom-Json
+        $state.targetAdapter | Should -Be 'FederalAvd'
+    }
+
+    It 'emits redacted avd-swarm-action-draft/v1 handoff with C35 fitness hook for -TargetAdapter AvdSwarm' {
+        $output = (& $script:ConvertScript -Path $script:MixedPlanPath -TargetAdapter AvdSwarm) -join "`n"
+        $output | Should -Match 'avd-swarm-action-draft/v1'
+        $output | Should -Not -Match '/subscriptions/'
+        $state = ([regex]::Match($output, '<<<AVDREM-STATE (\{.*\}) AVDREM-STATE>>>').Groups[1].Value) | ConvertFrom-Json
+        $state.targetAdapter | Should -Be 'AvdSwarm'
+        $state.swarmDraft.c35FitnessHook | Should -BeTrue
+        $state.swarmDraft.actions[0].catalogAction | Should -Be 'host.drain'
+        $state.swarmDraft.actions[1].catalogAction | Should -Be 'operator.review-required'
+    }
+
+    It 'preserves legacy 3-stage orchestrator and Bicep flags with -TargetAdapter LandingZone' {
+        $output = (& $script:ConvertScript -Path $script:AzurePlanPath -TargetAdapter LandingZone -LandingZonePath '../avd-landing-zone') -join "`n"
+        $output | Should -Match "Set-Location '../avd-landing-zone'"
+        $output | Should -Match 'Invoke-AvdControlPlanes\.ps1 -Planes azure -DryRun'
+        $output | Should -Match '--max-sessions 8'
+        $state = ([regex]::Match($output, '<<<AVDREM-STATE (\{.*\}) AVDREM-STATE>>>').Groups[1].Value) | ConvertFrom-Json
+        $state.targetAdapter | Should -Be 'LandingZone'
+    }
+
+    It 'throws when the remediation plan file does not exist' {
+        {
+            & $script:ConvertScript -Path (Join-Path $TestDrive 'missing-c24.json')
+        } | Should -Throw '*not found*'
     }
 }
 
