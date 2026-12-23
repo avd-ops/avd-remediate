@@ -612,6 +612,160 @@
         swarmAction: 'host.restart-agent',
         swarmKql: 'wvd-agent-health-latest-7d.kql'
       }
+    },
+    {
+      id: 'pb-m365-copilot-edp-ca-blocked',
+      domain: 'identity-m365',
+      plane: 'entra',
+      pillar: 'security',
+      severity: 'high',
+      title: 'Microsoft 365 Copilot Chat (EDP) blocked by Conditional Access or Edge profile mismatch',
+      bottomLine: 'Staff inside AVD cannot sign in to Microsoft 365 Copilot Chat with Enterprise Data Protection because Entra Conditional Access requires device compliance/MFA or Edge is missing work-account sign-in lock.',
+      keywords: ['copilot', 'edp', 'enterprise data protection', 'conditional access', 'copilot chat', 'sign-in blocked', 'device compliance', 'oauth consent'],
+      c11Triggers: [
+        { path: 'c11.entra.caAvdRequiresCompliantDevice', equals: true }
+      ],
+      c21Checks: ['asm-entra-sso-enabled', 'asm-intune-hosts-compliant'],
+      probeId: 'probe-id-ca-sso-posture',
+      citations: [
+        { id: 'ref:m365-copilot-edp#edp-commercial-protection', source: 'avd-assess:references/m365-copilot-edp.yaml', claim: 'Microsoft 365 Copilot Chat with Enterprise Data Protection protects work-account prompts under Microsoft DPA/Product Terms with Entra Conditional Access enforcement.' }
+      ],
+      remediation: {
+        plane: 'entra',
+        kind: 'lz-setting',
+        name: 'entra-ca-m365-copilot-edp',
+        costEstimate: '$0.00 (Entra Conditional Access and Edge profile policy configuration)',
+        blastRadius: 'Pilot AVD user group and session host device filter; does not alter tenant-wide sign-in rules when scoped properly.',
+        actionSummary: 'Verify session hosts are Entra-joined and Intune-compliant, scope pilot Conditional Access rules to the AVD pilot group, confirm Edge BrowserSignin=2 with RestrictSigninToPattern, and restrict third-party user OAuth consent.',
+        rollbackSummary: 'Set the pilot Conditional Access policy to Report-only or exclude the pilot group.',
+        c24Change: { kind: 'lz-setting', plane: 'entra', name: 'entra-ca-m365-copilot-edp' },
+        lzStage: { stage: 1, repo: 'avd-ops/avd-entra', deployEntrypoint: 'scripts/Deploy-AvdEntra.ps1', manifest: 'entra-manifest.json', orchestratorCommand: './scripts/deploy/Invoke-AvdControlPlanes.ps1 -Planes entra -DryRun' },
+        swarmAction: 'host.drain',
+        swarmKql: 'wvd-signins-without-ca-24h.kql'
+      }
+    },
+    {
+      id: 'pb-entra-trv2-cross-tenant-block',
+      domain: 'identity-m365',
+      plane: 'entra',
+      pillar: 'security',
+      severity: 'high',
+      title: 'Windows Tenant Restrictions v2 (TRv2) unintended cross-tenant or firewall block',
+      bottomLine: 'Partner or work Microsoft 365 sign-ins fail under TRv2 cross-tenant rules, or enabling TRv2 firewall protection without App Control app tagging blocks all apps from reaching Microsoft endpoints.',
+      keywords: ['trv2', 'tenant restrictions', 'cross-tenant', 'msa', 'consumer copilot', 'trv2_payload', 'tenantrestrictions', 'firewall tagging'],
+      c11Triggers: [
+        { path: 'c11.intune.multiSessionCatalogProfiles', equals: 0 }
+      ],
+      c21Checks: ['asm-intune-hosts-managed'],
+      probeId: 'probe-id-intune-device-states',
+      citations: [
+        { id: 'ref:entra-tenant-restrictions-v2#block-consumer-msa', source: 'avd-assess:references/entra-tenant-restrictions-v2.yaml', claim: 'Partner policy blocking the consumer MSA tenant prevents personal consumer Copilot sign-ins in Windows and Microsoft Edge.' },
+        { id: 'ref:entra-tenant-restrictions-v2#client-side-enforcement', source: 'avd-assess:references/entra-tenant-restrictions-v2.yaml', claim: 'Windows TRv2 enforces tenant restrictions on Windows and Edge via TenantRestrictions.admx trv2_payload; firewall protection requires App Control app tagging first.' }
+      ],
+      remediation: {
+        plane: 'entra',
+        kind: 'lz-setting',
+        name: 'entra-trv2-cross-tenant-policy',
+        costEstimate: '$0.00 (Entra cross-tenant access policy and Intune TenantRestrictions.admx profile)',
+        blastRadius: 'Session hosts assigned the TRv2 Settings Catalog profile; applies to Windows and Microsoft Edge sign-ins.',
+        actionSummary: 'Confirm TRv2 firewall protection is disabled unless App Control app tagging is deployed first, and adjust the Entra cross-tenant access policy referenced by trv2_payload so only consumer MSA and disallowed tenants are blocked.',
+        rollbackSummary: 'Unassign the pilot TRv2 Intune profile or revert the cross-tenant partner rule and trigger policy sync.',
+        c24Change: { kind: 'lz-setting', plane: 'entra', name: 'entra-trv2-cross-tenant-policy' },
+        lzStage: { stage: 1, repo: 'avd-ops/avd-entra', deployEntrypoint: 'scripts/Deploy-AvdEntra.ps1', manifest: 'entra-manifest.json', orchestratorCommand: './scripts/deploy/Invoke-AvdControlPlanes.ps1 -Planes entra -DryRun' },
+        swarmAction: 'host.drain',
+        swarmKql: 'wvd-control-plane-changes-7d.kql'
+      }
+    },
+    {
+      id: 'pb-avd-scp-teams-black-screen',
+      domain: 'connectivity',
+      plane: 'intune',
+      pillar: 'security',
+      severity: 'medium',
+      title: 'Screen Capture Protection causing Teams VDI 2.0 screen-sharing black-screen regression',
+      bottomLine: 'Enabling fEnableScreenCaptureProtection on AVD session hosts blocks OS screenshot and capture APIs, which can turn authorized Teams VDI 2.0 screen shares black on incompatible clients.',
+      keywords: ['screen capture protection', 'fenablescreencaptureprotection', 'scp', 'teams screen share', 'black screen', 'slimcore', 'vdi 2.0'],
+      c11Triggers: [],
+      c21Checks: ['asm-m365-teams-vdi-optimization'],
+      probeId: 'probe-m365-vdi-policies',
+      citations: [
+        { id: 'ref:screen-capture-protection#host-policy', source: 'avd-assess:references/screen-capture-protection.yaml', claim: 'fEnableScreenCaptureProtection blocks client-side OS screenshot and capture APIs and requires client compatibility verification.' },
+        { id: 'ref:teams-on-avd#media-optimization', source: 'avd-assess:methods/performance.md', claim: 'Teams VDI 2.0 (SlimCore/WebRTC) should be verified in a pilot pool alongside Screen Capture Protection before broad rollout.' }
+      ],
+      remediation: {
+        plane: 'intune',
+        kind: 'lz-setting',
+        name: 'intune-scp-teams-vdi-check',
+        costEstimate: '$0.00 (Intune Screen Capture Protection profile and client verification)',
+        blastRadius: 'Session hosts assigned the Screen Capture Protection profile; takes effect on next session connect.',
+        actionSummary: 'Verify endpoint Windows App and Teams VDI 2.0 (SlimCore/WebRTC) versions on the pilot pool; revert SCP mode from snapshot on affected pools until compatible client versions are deployed.',
+        rollbackSummary: 'Restore prior fEnableScreenCaptureProtection policy setting from snapshot and reconnect sessions.',
+        c24Change: { kind: 'lz-setting', plane: 'intune', name: 'intune-scp-teams-vdi-check' },
+        lzStage: { stage: 2, repo: 'avd-ops/avd-intune', deployEntrypoint: 'scripts/Deploy-AvdIntune.ps1', manifest: 'intune-manifest.json', orchestratorCommand: './scripts/deploy/Invoke-AvdControlPlanes.ps1 -Planes intune -DryRun' },
+        swarmAction: 'host.drain',
+        swarmKql: 'wvd-connection-errors-last-24h.kql'
+      }
+    },
+    {
+      id: 'pb-intune-wdac-sxs-clipboard-break',
+      domain: 'hosts',
+      plane: 'intune',
+      pillar: 'reliability',
+      severity: 'high',
+      title: 'WDAC / AppLocker blocking AVD SxS stack binaries (clipboard or window resize broken)',
+      bottomLine: 'App Control for Business (WDAC) or AppLocker blocked executables under C:\\Program Files\\Microsoft RDInfra, breaking session clipboard redirection and window resizing.',
+      keywords: ['wdac', 'app control', 'applocker', 'rdinfra', 'rdpclipcdv', 'rdpinit', 'sxs', 'clipboard broken', 'window resize'],
+      c11Triggers: [
+        { path: 'c11.hostPool.sessionHosts.intuneConfigErrors', greaterThan: 0 }
+      ],
+      c21Checks: ['asm-intune-hosts-managed', 'asm-host-health-checks'],
+      probeId: 'probe-id-intune-device-states',
+      citations: [
+        { id: 'ref:avd-clipboard-direction#directional-clipboard-policy', source: 'avd-assess:references/avd-clipboard-direction.yaml', claim: 'Directional clipboard and SxS stack components require C:\\Program Files\\Microsoft RDInfra binaries to execute uninterrupted on session hosts.' }
+      ],
+      remediation: {
+        plane: 'intune',
+        kind: 'lz-setting',
+        name: 'intune-wdac-rdinfra-allowlist',
+        costEstimate: '$0.00 (App Control / WDAC policy rule update in Audit mode)',
+        blastRadius: 'Session hosts assigned the WDAC/AppLocker policy; requires reboot after policy removal or mode switch.',
+        actionSummary: 'Switch the WDAC/AppLocker policy back to Audit mode if enforced, allowlist C:\\Program Files\\Microsoft RDInfra SxS executables (rdpinit.exe, rdpshell.exe, rdpstartup.exe, rdpstartuplauncher.exe, rdpvchost.exe, rdpclipcdv.exe, rdpinputcdv.exe) plus Intune/FSLogix scripts, and reboot pilot hosts.',
+        rollbackSummary: 'Remove the enforcing CI policy or revert to Audit mode and reboot affected session hosts.',
+        c24Change: { kind: 'lz-setting', plane: 'intune', name: 'intune-wdac-rdinfra-allowlist' },
+        lzStage: { stage: 2, repo: 'avd-ops/avd-intune', deployEntrypoint: 'scripts/Deploy-AvdIntune.ps1', manifest: 'intune-manifest.json', orchestratorCommand: './scripts/deploy/Invoke-AvdControlPlanes.ps1 -Planes intune -DryRun' },
+        swarmAction: 'host.restart-agent',
+        swarmKql: 'wvd-agent-health-latest-7d.kql'
+      }
+    },
+    {
+      id: 'pb-purview-edge-vs-endpoint-dlp-conflict',
+      domain: 'identity-m365',
+      plane: 'm365',
+      pillar: 'security',
+      severity: 'medium',
+      title: 'Purview Edge inline DLP vs. Endpoint DLP precedence conflict or unmanaged AI gap (claude.ai)',
+      bottomLine: 'On AVD multi-session, Endpoint DLP cannot monitor browser clipboard/uploads and takes precedence over Edge inline DLP when both match, while claude.ai is outside Microsoft\'s 19-app unmanaged AI list.',
+      keywords: ['purview', 'edge inline dlp', 'endpoint dlp', 'precedence', 'claude.ai', 'unmanaged ai', 'copilot dlp', 'dspm for ai'],
+      c11Triggers: [],
+      c21Checks: ['asm-intune-hosts-managed'],
+      probeId: 'probe-m365-vdi-policies',
+      citations: [
+        { id: 'ref:purview-edge-inline-dlp#unmanaged-app-scope-limits', source: 'avd-assess:references/purview-edge-inline-dlp.yaml', claim: 'Endpoint DLP cannot enforce browser clipboard/upload blocking on AVD, and Purview unmanaged-app inline DLP excludes claude.ai.' },
+        { id: 'ref:purview-m365-copilot-dlp#copilot-dlp-location', source: 'avd-assess:references/purview-m365-copilot-dlp.yaml', claim: 'The M365 Copilot and Copilot Chat DLP location blocks processing sensitive or labeled content inside the sanctioned v1 Copilot tool.' }
+      ],
+      remediation: {
+        plane: 'm365',
+        kind: 'lz-setting',
+        name: 'm365-purview-edge-dlp-precedence',
+        costEstimate: '$0.00 on M365 E5 (requires Purview Suite add-on on E3; verify free trial seats before pilot)',
+        blastRadius: 'Pilot-scoped user groups and licensed host pools; unmanaged-app Block rules can auto-push Intune browser-blocking policies.',
+        actionSummary: 'Use Edge for Business inline DLP for browser text/file uploads and Endpoint DLP for local/RDP actions, run an explicit precedence test, keep URLBlocklist/MDE blocks for claude.ai, and manually confirm retracted Intune browser policies on rollback.',
+        rollbackSummary: 'Disable the pilot Purview DLP policy and manually verify companion auto-pushed Intune/Edge browser-blocking policies were retracted.',
+        c24Change: { kind: 'lz-setting', plane: 'm365', name: 'm365-purview-edge-dlp-precedence' },
+        lzStage: { stage: 2, repo: 'avd-ops/avd-m365', deployEntrypoint: 'scripts/Deploy-AvdM365.ps1', manifest: 'm365-manifest.json', orchestratorCommand: './scripts/deploy/Invoke-AvdControlPlanes.ps1 -Planes m365 -DryRun' },
+        swarmAction: 'host.drain',
+        swarmKql: 'wvd-control-plane-changes-7d.kql'
+      }
     }
   ];
 
