@@ -1,5 +1,13 @@
 # avd-remediate
 
+> [!IMPORTANT]
+> **This repository has been folded into [`avd-ops/avd-swarm`](https://github.com/avd-ops/avd-swarm/tree/main/remediate) per ADR 0056 (Fold 3) and is ready for read-only archival.**
+>
+> - Active troubleshooting portal, read-only `C24` diagnostic probes, playbooks, and tests: [`avd-ops/avd-swarm/tree/main/remediate`](https://github.com/avd-ops/avd-swarm/tree/main/remediate)
+> - Governance separation preserved: `remediate/**` is protected in `avd-swarm/governance/protected-paths.yml` and read-only `C24` diagnosis remains strictly separated from gated `C9` execution.
+>
+> Existing commit pins remain valid once archived. Open new issues and PRs in [`avd-ops/avd-swarm`](https://github.com/avd-ops/avd-swarm).
+
 Part of [avd-ops](https://avd-ops.dev/), the open toolkit for Azure Virtual Desktop.
 
 A native Azure Virtual Desktop troubleshooting, diagnosis, host-level telemetry collection, and remediation workbench in the `avd-ops` toolset. It combines a 5-step guided portal (`site/portal/`) in the `avd-ops` design system with a hybrid deterministic + BYO-LLM troubleshooting chatbot, grounded in `avd-assess` standards, `avd-current-state` facts (`C11`, `C21`, `C24`), `avd-second-brain` known errors, and any adopter's private companion estate vault (`--vault ../avd-vault`).
