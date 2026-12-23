@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { queryMechanicalSources } from './source-queries.mjs';
+import { queryEstateRag } from './estate-rag-client.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -42,7 +43,8 @@ function parseArgs(argv) {
     sandboxPath: defaultVault,
     envName: process.env.AVD_ENV_NAME || '',
     assessPath: process.env.AVD_ASSESS_PATH || '../avd-assess',
-    secondBrainPath: process.env.AVD_SECOND_BRAIN_PATH || '../avd-second-brain'
+    secondBrainPath: process.env.AVD_SECOND_BRAIN_PATH || '../avd-second-brain',
+    estateIndexPath: process.env.AVD_ESTATE_INDEX_PATH || ''
   };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === '--port' && argv[i + 1]) {
@@ -57,6 +59,8 @@ function parseArgs(argv) {
       opts.assessPath = String(argv[++i]);
     } else if (argv[i] === '--second-brain' && argv[i + 1]) {
       opts.secondBrainPath = String(argv[++i]);
+    } else if (argv[i] === '--estate-index' && argv[i + 1]) {
+      opts.estateIndexPath = String(argv[++i]);
     }
   }
   return opts;
@@ -514,6 +518,13 @@ export function createRemediationServer(options = {}) {
   const preferredEnv = options.envName || process.env.AVD_ENV_NAME || '';
   const assessDir = path.resolve(ROOT, options.assessPath || process.env.AVD_ASSESS_PATH || '../avd-assess');
   const secondBrainDir = path.resolve(ROOT, options.secondBrainPath || process.env.AVD_SECOND_BRAIN_PATH || '../avd-second-brain');
+  const rawEstateIndexPath = options.estateIndexPath !== undefined
+    ? String(options.estateIndexPath || '')
+    : String(process.env.AVD_ESTATE_INDEX_PATH || '');
+  const estateIndexDir = rawEstateIndexPath
+    ? (rawEstateIndexPath.startsWith('\\\\') ? rawEstateIndexPath : path.resolve(ROOT, rawEstateIndexPath))
+    : '';
+  const estateRagInvoker = typeof options.estateRagInvoker === 'function' ? options.estateRagInvoker : null;
   const learnEnabled = options.learnSearch !== undefined
     ? Boolean(options.learnSearch)
     : String(process.env.AVD_LEARN_SEARCH || '1').trim() !== '0';
@@ -546,6 +557,7 @@ export function createRemediationServer(options = {}) {
       const vault = check.ok && check.exists ? loadEstateVault(check.resolvedPath, activeEnv) : null;
       const resolvedEnvName = (vault && vault.envName) || activeEnv || 'default-estate';
       const llmCfg = resolveLlmConfig(llmEnv);
+      const estateRagStatus = await queryEstateRag(estateIndexDir, { invoker: estateRagInvoker });
       return sendJson(res, 200, {
         ok: true,
         csrfToken,
@@ -566,7 +578,12 @@ export function createRemediationServer(options = {}) {
         sources: {
           assess: { available: fs.existsSync(assessDir), path: assessDir },
           secondBrain: { available: fs.existsSync(secondBrainDir), path: secondBrainDir },
-          microsoftLearn: { enabled: learnEnabled }
+          microsoftLearn: { enabled: learnEnabled },
+          estateRag: {
+            available: estateRagStatus.available,
+            state: estateRagStatus.state,
+            trust: estateRagStatus.trust
+          }
         },
         c11: (explicitC11 && explicitC11.data) || (vault && vault.derivedC11) || null,
         c21: (explicitC21 && explicitC21.data) || null,
@@ -611,7 +628,9 @@ export function createRemediationServer(options = {}) {
             assessDir,
             secondBrainDir,
             learnEnabled,
-            learnFetch
+            learnFetch,
+            estateIndexDir,
+            estateRagInvoker
           });
           for (const line of sources.citationLines) {
             if (!reply.citations.includes(line)) reply.citations.push(line);
@@ -620,6 +639,15 @@ export function createRemediationServer(options = {}) {
             assess: sources.assess.hits,
             secondBrain: sources.secondBrain.hits,
             microsoftLearn: sources.microsoftLearn.hits
+          };
+          reply.estateRag = {
+            available: sources.estateRag.available,
+            state: sources.estateRag.state,
+            trust: sources.estateRag.trust,
+            snapshotId: sources.estateRag.snapshotId,
+            generatedUtc: sources.estateRag.generatedUtc,
+            warnings: sources.estateRag.warnings,
+            summary: sources.estateRag.summary
           };
 
           const llmCfg = resolveLlmConfig(llmEnv);

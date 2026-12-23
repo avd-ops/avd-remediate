@@ -7,6 +7,11 @@
     writes incidents/<timestamp>-<playbookId>/incident.json, remediation-c24.json (valid against
     contracts/schemas/remediation-plan.schema.json), and SUMMARY.md, and writes an inbox lesson note
     to inbox/incident-<date>-<playbookId>.md without deleting existing records.
+.PARAMETER EstateIndexRoot
+    Optional path to a redacted C36 Estate RAG index directory. When supplied, writes a separate
+    narrative-c36.json sidecar (trust: data-not-instructions) inside the incident directory.
+    Fails open across absent, stale, corrupt, incompatible-v2, timed-out, and degraded states.
+    Canonical incident.json, remediation-c24.json, SUMMARY.md, and AVDREM-STATE never depend on it.
 #>
 [CmdletBinding()]
 param(
@@ -32,7 +37,10 @@ param(
 
     [Parameter(Mandatory = $false)]
     [ValidatePattern('^([A-Za-z0-9_./:\\~-]{1,240})?$')]
-    [string]$C24PlanPath = ''
+    [string]$C24PlanPath = '',
+
+    [Parameter(Mandatory = $false)]
+    [string]$EstateIndexRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -192,6 +200,15 @@ $inboxMd = @(
     ""
 ) -join "`n"
 $inboxMd | Set-Content -LiteralPath $inboxPath -Encoding utf8
+
+if (-not [string]::IsNullOrWhiteSpace($EstateIndexRoot)) {
+    $ragModulePath = Join-Path $PSScriptRoot 'AvdEstateRag.psm1'
+    if (Test-Path -LiteralPath $ragModulePath) {
+        Import-Module $ragModulePath -Force
+        $ragContext = Get-AvdRemediateRagContext -IndexRoot $EstateIndexRoot -Operation 'check_index'
+        $null = Write-AvdRemediateNarrativeSidecar -OutputPath $incFullDir -PlaybookId $pb.id -Estate $estatePseudonym -Context $ragContext
+    }
+}
 
 $state = [ordered]@{
     v           = 1

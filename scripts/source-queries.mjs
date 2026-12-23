@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { queryEstateRag } from './estate-rag-client.mjs';
 
 const STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'how', 'why', 'what', 'when', 'where', 'which',
@@ -291,6 +292,11 @@ export async function queryMechanicalSources(rawQuestion, redactedQuestion, opts
     limit: opts.limit || 3,
     timeoutMs: opts.learnTimeoutMs || 2500
   });
+  const estateRag = await queryEstateRag(opts.estateIndexDir || '', {
+    invoker: opts.estateRagInvoker,
+    maxAgeHours: opts.estateMaxAgeHours,
+    nowUtc: opts.nowUtc
+  });
 
   const citationLines = [];
   for (const h of assess.hits) {
@@ -313,6 +319,7 @@ export async function queryMechanicalSources(rawQuestion, redactedQuestion, opts
     assess,
     secondBrain,
     microsoftLearn,
+    estateRag,
     citationLines
   };
 }
