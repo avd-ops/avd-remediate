@@ -14,9 +14,23 @@ const Platforms = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/platforms.
 test('remediate-core.js PLAYBOOKS and DOMAINS match playbooks/catalog.json and contain zero hardcoded avd-sandbox strings', () => {
   assert.deepEqual(Core.DOMAINS, Catalog.domains);
   assert.deepEqual(Core.PLAYBOOKS, Catalog.playbooks);
-  assert.equal(Core.PLAYBOOKS.length, 17);
+  assert.equal(Core.PLAYBOOKS.length, 22);
   const rawCatalog = fs.readFileSync(path.join(ROOT, 'playbooks/catalog.json'), 'utf8');
   assert.doesNotMatch(rawCatalog, /avd-sandbox/i, 'playbooks/catalog.json must be tenant-agnostic');
+});
+
+test('diagnose() ranks all 5 Plane B Staff AI Governance playbooks #1 for representative queries', () => {
+  const cases = [
+    ['M365 Copilot Chat EDP blocked by Conditional Access', 'pb-m365-copilot-edp-ca-blocked'],
+    ['Windows TRv2 TenantRestrictions cross-tenant MSA block', 'pb-entra-trv2-cross-tenant-block'],
+    ['Screen Capture Protection fEnableScreenCaptureProtection Teams VDI black screen', 'pb-avd-scp-teams-black-screen'],
+    ['WDAC blocking Microsoft RDInfra rdpclipcdv clipboard window resize', 'pb-intune-wdac-sxs-clipboard-break'],
+    ['Purview Endpoint DLP precedence over Edge inline DLP claude.ai', 'pb-purview-edge-vs-endpoint-dlp-conflict']
+  ];
+  for (const [query, expectedId] of cases) {
+    const diag = Core.diagnose({ query });
+    assert.equal(diag.primary.playbook.id, expectedId, `Expected ${expectedId} for query: ${query}`);
+  }
 });
 
 test('remediate-core.js PLATFORMS matches scripts/platforms.json', () => {
